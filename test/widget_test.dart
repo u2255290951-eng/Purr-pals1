@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter/material.dart';
-import '../lib/main.dart';
+import 'package:purr_pals/main.dart';
 
 void main() {
   testWidgets('Purr Pals app widget can be created',
