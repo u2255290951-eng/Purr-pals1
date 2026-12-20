@@ -1,0 +1,681 @@
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setPreferredOrientations(
+    [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  runApp(const PurrPalsApp());
+}
+
+const cream = Color(0xFFFFF0D9);
+const ink = Color(0xFF665342);
+const sage = Color(0xFF8DAE85);
+const peach = Color(0xFFE9B991);
+
+enum CatAction { idle, walk, eat, drink, sleep, stretch, groom, play, scratch, litter, pet }
+
+class CatModel {
+  CatModel({required this.name, required this.kind, required this.x, required this.y});
+  String name;
+  String kind; // gray / ginger
+  double x, y;
+  double hunger=82, thirst=82, fun=35, energy=80;
+  bool asleep=false;
+  CatAction action=CatAction.idle;
+  int actionTicks=0;
+  Map<String,dynamic> toJson()=>{'name':name,'kind':kind,'x':x,'y':y,'hunger':hunger,
+    'thirst':thirst,'fun':fun,'energy':energy,'asleep':asleep};
+  factory CatModel.fromJson(Map<String,dynamic> j)=>CatModel(
+    name:j['name']??'Котик',kind:j['kind']??'gray',
+    x:(j['x']??.5).toDouble(),y:(j['y']??.62).toDouble())
+    ..hunger=(j['hunger']??82).toDouble()
+    ..thirst=(j['thirst']??82).toDouble()
+    ..fun=(j['fun']??35).toDouble()
+    ..energy=(j['energy']??80).toDouble()
+    ..asleep=j['asleep']??false;
+}
+
+class PurrPalsApp extends StatelessWidget {
+  const PurrPalsApp({super.key});
+  @override Widget build(BuildContext context)=>MaterialApp(
+    debugShowCheckedModeBanner:false, title:'Кошачий домик',
+    theme:ThemeData(useMaterial3:true,colorScheme:ColorScheme.fromSeed(seedColor:sage)),
+    home:const GameScreen());
+}
+
+class GameScreen extends StatefulWidget {
+  const GameScreen({super.key});
+  @override State<GameScreen> createState()=>_GameScreenState();
+}
+
+class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
+  final AudioPlayer sfx=AudioPlayer();
+  late List<CatModel> cats;
+  Timer? simTimer, saveTimer, petTimer;
+  String page='room';
+  bool foodAvailable=true, waterAvailable=true;
+  DateTime? foodFilledAt, waterFilledAt, lastSavedAt;
+  int litterCount=0;
+  int selected=-1;
+  bool petActive=false;
+  bool catsEntering=false;
+  bool showFishEars=false;
+  bool aquariumFood=false;
+  Offset? aquariumFoodAt;
+  final List<Offset> bubbles=List.generate(10,(i)=>Offset((i*37%100)/100,(i*19%100)/100));
+  final math.Random rng=math.Random();
+  late AnimationController sceneController;
+  late AnimationController catController;
+
+  @override void initState(){
+    super.initState();
+    cats=[
+      CatModel(name:'Снежок',kind:'gray',x:.48,y:.60),
+      CatModel(name:'Рыжик',kind:'ginger',x:.68,y:.61),
+    ];
+    sceneController=AnimationController(vsync:this,duration:const Duration(milliseconds:700));
+    catController=AnimationController(vsync:this,duration:const Duration(milliseconds:900))..repeat(reverse:true);
+    _restore();
+    simTimer=Timer.periodic(const Duration(seconds:1),(_)=>_simulate());
+    saveTimer=Timer.periodic(const Duration(seconds:20),(_)=>_save());
+  }
+
+  Future<void> _restore() async {
+    final prefs=await SharedPreferences.getInstance();
+    final raw=prefs.getString('purr_pals_save_v2');
+    if(raw!=null){
+      try{
+        final m=Map<String,dynamic>.from(Uri.splitQueryString(raw)); // fallback guard
+        if(m.isNotEmpty){}
+      }catch(_){}
+      try{
+        final decoded=_decodeSave(raw);
+        if(decoded!=null){
+          cats=(decoded['cats'] as List).map((e)=>CatModel.fromJson(Map<String,dynamic>.from(e))).toList();
+          foodAvailable=decoded['food']??true;
+          waterAvailable=decoded['water']??true;
+          litterCount=decoded['litter']??0;
+          foodFilledAt=decoded['foodAt']==null?null:DateTime.tryParse(decoded['foodAt']);
+          waterFilledAt=decoded['waterAt']==null?null:DateTime.tryParse(decoded['waterAt']);
+          final last=DateTime.tryParse(decoded['last']??'');
+          if(last!=null) _applyOffline(DateTime.now().difference(last));
+        }
+      }catch(_){}
+    }
+    if(mounted)setState((){});
+  }
+  Map<String,dynamic>? _decodeSave(String raw){
+    try{
+      // JSON stored as a normal string; kept separate for migration safety.
+      return Map<String,dynamic>.from(jsonDecodeCompat(raw));
+    }catch(_){return null;}
+  }
+  dynamic jsonDecodeCompat(String raw) {
+    // The save is JSON. This helper keeps decoding local and dependency-free.
+    return _jsonDecode(raw);
+  }
+  dynamic _jsonDecode(String raw) {
+    // delegated to dart:convert through a tiny local import replacement below
+    return jsonDecode(raw);
+  }
+
+  void _applyOffline(Duration elapsed){
+    final hours=elapsed.inSeconds/3600.0;
+    for(final c in cats){
+      
+      c.hunger=(c.hunger-hours*(c.asleep?1.1:3.0)).clamp(0,100).toDouble();
+      c.thirst=(c.thirst-hours*(c.asleep?1.8:4.0)).clamp(0,100).toDouble();
+      c.fun=(c.fun+hours*(c.asleep?-2.0:2.0)).clamp(0,100).toDouble();
+      if(c.asleep)c.energy=(c.energy+hours*8).clamp(0,100).toDouble();
+      else c.energy=(c.energy-hours*1.6).clamp(0,100).toDouble();
+    }
+    litterCount=(litterCount+(elapsed.inHours/5).floor()).clamp(0,10).toInt();
+    if(foodFilledAt!=null && DateTime.now().difference(foodFilledAt!).inHours>=12)foodAvailable=false;
+    if(waterFilledAt!=null && DateTime.now().difference(waterFilledAt!).inHours>=12)waterAvailable=false;
+  }
+
+  Future<void> _save() async {
+    final p=await SharedPreferences.getInstance();
+    final data={
+      'cats':cats.map((c)=>c.toJson()).toList(),'food':foodAvailable,'water':waterAvailable,
+      'litter':litterCount,'foodAt':foodFilledAt?.toIso8601String(),
+      'waterAt':waterFilledAt?.toIso8601String(),'last':DateTime.now().toIso8601String()
+    };
+    await p.setString('purr_pals_save_v2',jsonEncode(data));
+  }
+
+  void _simulate(){
+    if(!mounted)return;
+    final now=DateTime.now();
+    if(foodFilledAt!=null&&now.difference(foodFilledAt!).inHours>=12)foodAvailable=false;
+    if(waterFilledAt!=null&&now.difference(waterFilledAt!).inHours>=12)waterAvailable=false;
+    for(int i=0;i<cats.length;i++){
+      final c=cats[i];
+      if(c.asleep){
+        c.energy=(c.energy+.12).clamp(0,100).toDouble();
+        c.hunger=(c.hunger-.025).clamp(0,100).toDouble();
+        c.thirst=(c.thirst-.04).clamp(0,100).toDouble();
+        c.fun=(c.fun-.015).clamp(0,100).toDouble();
+        continue;
+      }
+      c.hunger=(c.hunger-.065).clamp(0,100).toDouble();
+      c.thirst=(c.thirst-.085).clamp(0,100).toDouble();
+      c.fun=(c.fun+.045).clamp(0,100).toDouble();
+      c.energy=(c.energy-.035).clamp(0,100).toDouble();
+      if(c.actionTicks>0){c.actionTicks--; if(c.actionTicks==0)c.action=CatAction.idle; continue;}
+      if(page=='inside' && rng.nextDouble()<.025){
+        if(c.hunger<62&&foodAvailable){c.action=CatAction.walk;c.actionTicks=3;_goTo(i,.17,.72);}
+        else if(c.thirst<62&&waterAvailable){c.action=CatAction.walk;c.actionTicks=3;_goTo(i,.31,.72);}
+        else if(c.energy<25){c.action=CatAction.yawn;c.actionTicks=2;}
+        else if(rng.nextDouble()<.18){c.action=CatAction.yawn;c.actionTicks=3;_sound('yawn');}
+        else if(rng.nextDouble()<.35){c.action=CatAction.groom;c.actionTicks=3;}
+        else if(rng.nextDouble()<.48){c.action=CatAction.scratch;c.actionTicks=3;_sound('scratch');}
+        else {c.action=CatAction.play;c.actionTicks=3;_sound('meow');}
+      }
+      if(page=='inside' && c.action==CatAction.idle && c.hunger<55 && foodAvailable && rng.nextDouble()<.025){
+        c.action=CatAction.eat;c.actionTicks=5;c.hunger=(c.hunger+20).clamp(0,100).toDouble();_sound('food_crunch');
+      } else if(page=='inside' && c.action==CatAction.idle && c.thirst<55 && waterAvailable && rng.nextDouble()<.025){
+        c.action=CatAction.drink;c.actionTicks=5;c.thirst=(c.thirst+22).clamp(0,100).toDouble();_sound('water_lap');
+      } else if(page=='inside' && rng.nextDouble()<.006){
+        litterCount=(litterCount+1).clamp(0,10).toInt();c.action=CatAction.litter;c.actionTicks=3;_sound('litter');
+      }
+    }
+    if(mounted)setState((){});
+  }
+
+  void _goTo(int i,double x,double y){
+    final c=cats[i]; c.x=x;c.y=y;
+  }
+  Future<void> _sound(String name) async {
+    try{await sfx.stop();await sfx.play(AssetSource('sounds/$name.wav'));}catch(_){}
+  }
+  void _enterInside(){
+    _sound('soft_chime');
+    setState(()=>page='inside');
+    catsEntering=true;
+    Future.delayed(const Duration(seconds:3),(){
+      if(mounted&&page=='inside')setState(()=>catsEntering=false);
+    });
+  }
+  void _enterAquarium(){
+    _sound('bubble');setState(()=>page='aquarium');showFishEars=false;
+    Future.delayed(const Duration(milliseconds:1500),(){
+      if(mounted&&page=='aquarium')setState(()=>showFishEars=true);
+    });
+  }
+  void _back(){
+    _sound('tap');
+    setState(()=>page=page=='aquarium'?'inside':'room');
+  }
+  void _refillFood(){
+    setState(()=>foodAvailable=true);
+    foodFilledAt=DateTime.now();
+    _sound('tap');_save();
+  }
+  void _refillWater(){
+    setState(()=>waterAvailable=true);
+    waterFilledAt=DateTime.now();
+    _sound('tap');_save();
+  }
+  void _feedCat(int i){
+    final c=cats[i];
+    if(!foodAvailable){_toast('Кормушка пустая — нажми «Наполнить»');return;}
+    if(c.asleep){_toast('${c.name} спит');return;}
+    c.x=.15;c.y=.61;
+    setState(()=>c.action=CatAction.eat);
+    _sound('food_crunch');
+    c.hunger=(c.hunger+32).clamp(0,100).toDouble();
+    c.actionTicks=7;
+    _save();
+  }
+  void _drinkCat(int i){
+    final c=cats[i];
+    if(!waterAvailable){_toast('В поилке нет воды');return;}
+    if(c.asleep){_toast('${c.name} спит');return;}
+    c.x=.30;c.y=.61;
+    setState(()=>c.action=CatAction.drink);
+    _sound('water_lap');
+    c.thirst=(c.thirst+34).clamp(0,100).toDouble();
+    c.actionTicks=7;_save();
+  }
+  void _pet(){
+    if(selected<0)return;
+    final c=cats[selected];
+    if(c.asleep){_toast('Тихонько: ${c.name} спит');return;}
+    setState(()=>petActive=true);
+    c.action=CatAction.pet;c.actionTicks=10;
+    c.fun=(c.fun+24).clamp(0,100).toDouble();
+    _sound('purr');
+    petTimer?.cancel();
+    petTimer=Timer(const Duration(seconds:10),(){
+      if(mounted){setState(()=>petActive=false);if(c.action==CatAction.pet)c.action=CatAction.idle;}
+    });
+    _save();
+  }
+  void _sleep(int i){
+    final c=cats[i];
+    setState((){
+      c.asleep=true;c.action=CatAction.sleep;c.actionTicks=0;
+      c.x=i == 0 ? 0.64 : 0.82;c.y=.56;
+    });
+    _sound('sleep');_save();
+  }
+  void _wake(int i){
+    final c=cats[i];
+    setState((){
+      c.asleep=false;c.action=CatAction.stretch;c.actionTicks=4;
+      c.energy=(c.energy+8).clamp(0,100).toDouble();
+      c.x=.48+i*.16;c.y=.62;
+    });
+    _sound('stretch');_save();
+    Future.delayed(const Duration(milliseconds:1400),(){
+      if(mounted&&c.action==CatAction.stretch)setState(()=>c.action=CatAction.groom);
+    });
+  }
+  void _playToy(){
+    for(final c in cats){if(!c.asleep){c.fun=(c.fun+18).clamp(0,100).toDouble();c.action=CatAction.play;c.actionTicks=5;}}
+    _sound('toy_bell');_save();setState((){});
+  }
+  void _scratch(int i){
+    final c=cats[i];if(c.asleep)return;
+    c.action=CatAction.scratch;c.actionTicks=5;_sound('scratch');setState((){});
+  }
+  void _litterClean(){
+    if(litterCount>0){setState(()=>litterCount--);_sound('tap');_save();}
+    else _toast('Лоток чистый!');
+  }
+  void _aquariumTap(Offset pos,Size size){
+    setState(()=>aquariumFoodAt=Offset(pos.dx/size.width,pos.dy/size.height));
+    _sound('bubble');
+    for(final c in cats){c.fun=(c.fun+3).clamp(0,100).toDouble();}
+    Future.delayed(const Duration(seconds:10),(){
+      if(mounted)setState(()=>aquariumFoodAt=null);
+    });
+  }
+  void _toast(String msg){
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(msg),duration:const Duration(seconds:2)));
+  }
+
+  @override void dispose(){
+    simTimer?.cancel();saveTimer?.cancel();petTimer?.cancel();
+    _save();sceneController.dispose();catController.dispose();sfx.dispose();super.dispose();
+  }
+
+  Widget _meter(String label,double value,IconData icon){
+    return SizedBox(width:90,child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Row(children:[Icon(icon,size:12,color:ink),const SizedBox(width:3),Text(label,style:const TextStyle(fontSize:10,color:ink,fontWeight:FontWeight.w700))]),
+      const SizedBox(height:3),ClipRRect(borderRadius:BorderRadius.circular(5),child:LinearProgressIndicator(
+        value:value/100,minHeight:7,backgroundColor:Colors.white.withOpacity(.65),
+        color:value<25?const Color(0xffd77e6c):sage))
+    ]));
+  }
+  Widget _statusBar()=>SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(10,7,10,0),
+    child:Row(children:[
+      for(final c in cats)...[
+        Container(padding:const EdgeInsets.all(7),margin:const EdgeInsets.only(right:8),
+          decoration:BoxDecoration(color:Colors.white.withOpacity(.88),borderRadius:BorderRadius.circular(13)),
+          child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text(c.name,style:const TextStyle(fontSize:11,fontWeight:FontWeight.bold,color:ink)),
+            Row(children:[_meter('Еда',c.hunger,Icons.restaurant),const SizedBox(width:5),
+              _meter('Вода',c.thirst,Icons.water_drop),const SizedBox(width:5),
+              _meter('Игра',c.fun,Icons.sports_basketball)])
+          ]))
+      ],
+      const Spacer(),
+      if(page!='room')_roundButton(Icons.arrow_back_rounded,_back,'Назад'),
+    ])));
+  Widget _roundButton(IconData icon,VoidCallback onTap,String tip)=>Tooltip(message:tip,
+    child:Material(color:Colors.white.withOpacity(.92),shape:const CircleBorder(),
+      child:InkWell(customBorder:const CircleBorder(),onTap:onTap,child:Padding(padding:const EdgeInsets.all(10),child:Icon(icon,color:ink)))));
+  Widget _pill(String label,IconData icon,VoidCallback tap,{bool active=false})=>ElevatedButton.icon(
+    onPressed:tap,icon:Icon(icon,size:17),label:Text(label,style:const TextStyle(fontSize:11)),
+    style:ElevatedButton.styleFrom(backgroundColor:active?const Color(0xffdcebd4):Colors.white.withOpacity(.94),
+      foregroundColor:ink,padding:const EdgeInsets.symmetric(horizontal:10,vertical:9),
+      elevation:2,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(13))));
+  Widget _cat(CatModel c,int i,Size size){
+    final w=size.width,h=size.height;
+    return AnimatedPositioned(duration:const Duration(milliseconds:600),curve:Curves.easeInOut,
+      left:(c.x*w).clamp(0,w-100).toDouble(),top:(c.y*h).clamp(55,h-140).toDouble(),
+      child:GestureDetector(
+        onTap:(){setState(()=>selected=i);_sound('tap');},
+        onPanUpdate:(d){
+          if(c.asleep){_wake(i);return;}
+          setState((){c.x=(c.x+d.delta.dx/w).clamp(.03,.87).toDouble();c.y=(c.y+d.delta.dy/h).clamp(.16,.80).toDouble();});
+        },
+        onPanEnd:(_){if(page=='inside')_dropCat(i);_save();},
+        child:AnimatedBuilder(animation:catController,builder:(context,child){
+          final bob=c.asleep?0:math.sin(catController.value*math.pi*2)*2.0;
+          return Transform.translate(offset:Offset(0,bob),child:child);
+        },child:SizedBox(width:100,height:105,child:CustomPaint(
+          painter:CatPainter(kind:c.kind,action:c.action,selected:selected==i,phase:catController.value),
+          child:Stack(children:[
+            if(selected==i)Positioned(top:0,left:8,right:8,child:Center(child:Container(
+              padding:const EdgeInsets.symmetric(horizontal:7,vertical:2),
+              decoration:BoxDecoration(color:Colors.white.withOpacity(.9),borderRadius:BorderRadius.circular(8)),
+              child:Text(c.name,style:const TextStyle(fontSize:10,color:ink,fontWeight:FontWeight.bold))))),
+            if(c.asleep)const Positioned(top:2,right:3,child:Text('Z z z',style:TextStyle(color:Color(0xff8d7ca6),fontWeight:FontWeight.bold))),
+          ]))))));
+  }
+  void _dropCat(int i){
+    final c=cats[i];
+    // Two bed zones: dropping a cat into either bed starts sleep.
+    if(c.x>.56&&c.x<.94&&c.y>.43&&c.y<.72)_sleep(i);
+    // Litter tray zone: a brief visit may leave one tidy cartoon marker.
+    else if(c.x>.05&&c.x<.24&&c.y>.66){c.action=CatAction.litter;c.actionTicks=3;litterCount=(litterCount+1).clamp(0,10).toInt();_sound('litter');}
+  }
+
+  Widget _roomScene(Size size)=>Stack(children:[
+    Positioned.fill(child:CustomPaint(painter:RoomPainter())),
+    Positioned(left:size.width*.06,top:size.height*.25,width:size.width*.18,height:size.height*.60,
+      child:GestureDetector(onTap:_enterInside,child:CustomPaint(painter:CatTreePainter()))),
+    Positioned(left:size.width*.27,top:size.height*.43,child:_toyBall(()=>_playToy())),
+    Positioned(right:size.width*.12,top:size.height*.48,child:_toyBall(()=>_playToy())),
+    for(int i=0;i<cats.length;i++)_cat(cats[i],i,size),
+    Positioned(right:16,bottom:13,child:_pill('Открыть домик',Icons.cottage,_enterInside)),
+    Positioned(left:15,bottom:13,child:Text('Маленький мир больших мурлыканий',style:TextStyle(color:ink.withOpacity(.75),fontSize:12,fontWeight:FontWeight.w600))),
+  ]);
+
+  Widget _insideScene(Size size)=>Stack(children:[
+    Positioned.fill(child:CustomPaint(painter:InsidePainter())),
+    // Cat tree and scratch posts
+    Positioned(left:size.width*.035,top:size.height*.24,width:size.width*.19,height:size.height*.56,
+      child:CustomPaint(painter:CatTreePainter())),
+    Positioned(left:size.width*.28,top:size.height*.22,width:size.width*.24,height:size.height*.54,
+      child:GestureDetector(onTap:_enterAquarium,child:CustomPaint(painter:AquariumPainter()))),
+    Positioned(left:size.width*.58,top:size.height*.43,width:size.width*.30,height:size.height*.25,
+      child:Row(children:[Expanded(child:_bed(0)),const SizedBox(width:12),Expanded(child:_bed(1))])),
+    Positioned(left:size.width*.03,bottom:size.height*.08,child:_pill(foodAvailable?'Кормушка':'Наполнить корм',Icons.restaurant,foodAvailable?()=>_feedCat(selected<0?0:selected):_refillFood)),
+    Positioned(left:size.width*.19,bottom:size.height*.08,child:_pill(waterAvailable?'Поилка':'Налить воду',Icons.water_drop,waterAvailable?()=>_drinkCat(selected<0?0:selected):_refillWater)),
+    Positioned(left:size.width*.35,bottom:size.height*.08,child:_pill('Лоток · $litterCount/10',Icons.cleaning_services,_litterClean)),
+    Positioned(left:size.width*.52,bottom:size.height*.08,child:_pill('Игрушка',Icons.toys,_playToy)),
+    Positioned(left:size.width*.66,bottom:size.height*.08,child:_pill('Когтеточка',Icons.pets,()=>_scratch(selected<0?0:selected))),
+    Positioned(left:size.width*.83,bottom:size.height*.08,child:_pill('Аквариум',Icons.water, _enterAquarium)),
+    if(catsEntering)Positioned.fill(child:Container(color:cream.withOpacity(.7),child:const Center(
+      child:Text('Котики идут исследовать домик…',style:TextStyle(color:ink,fontWeight:FontWeight.bold,fontSize:18))))),
+    if(!catsEntering)for(int i=0;i<cats.length;i++)_cat(cats[i],i,size),
+    if(selected>=0)Positioned(right:12,top:65,child:Column(crossAxisAlignment:CrossAxisAlignment.end,children:[
+      _pill(petActive?'Мур-мур…':'Погладить 10 сек',Icons.favorite,_pet,active:petActive),
+      const SizedBox(height:5),
+      _pill(cats[selected].asleep?'Разбудить':'Уложить спать',cats[selected].asleep?Icons.wb_sunny:Icons.bedtime,
+        ()=>cats[selected].asleep?_wake(selected):_sleep(selected)),
+    ])),
+    Positioned(left:size.width*.40,top:size.height*.30,child:SwingToy(onTap:_playToy)),
+    Positioned(right:size.width*.05,top:size.height*.18,child:Butterfly(onTap:_playToy)),
+  ]);
+
+  Widget _bed(int i)=>GestureDetector(
+    onTap:()=>selected>=0?(cats[selected].asleep?_wake(selected):_sleep(selected)):_toast('Выбери котика и нажми на кроватку'),
+    child:CustomPaint(painter:BedPainter(),child:Center(child:Text('Кроватка ${i+1}',style:const TextStyle(color:ink,fontSize:11,fontWeight:FontWeight.bold)))));
+  Widget _toyBall(VoidCallback tap)=>GestureDetector(onTap:tap,child:CustomPaint(size:const Size(34,34),painter:BallPainter()));
+  Widget _aquariumScene(Size size)=>Stack(children:[
+    Positioned.fill(child:CustomPaint(painter:AquariumClosePainter(foodAt:aquariumFoodAt,phase:catController.value))),
+    Positioned.fill(child:LayoutBuilder(builder:(context,c)=>GestureDetector(
+      behavior:HitTestBehavior.opaque,
+      onTapDown:(d)=>_aquariumTap(d.localPosition,Size(c.maxWidth,c.maxHeight)),
+      child:const SizedBox.expand()))),
+    if(showFishEars)Positioned(top:2,left:size.width*.39,width:size.width*.22,height:60,
+      child:CustomPaint(painter:EarsPainter())),
+    Positioned(left:18,bottom:18,child:Container(padding:const EdgeInsets.all(8),
+      decoration:BoxDecoration(color:Colors.white.withOpacity(.85),borderRadius:BorderRadius.circular(12)),
+      child:const Text('Нажми на воду — рыбки подплывут к корму',style:TextStyle(color:ink,fontSize:11)))),
+    Positioned(right:16,top:14,child:_roundButton(Icons.arrow_back_rounded,_back,'Вернуться в комнату')),
+  ]);
+
+  @override Widget build(BuildContext context)=>Scaffold(
+    backgroundColor:cream,
+    body:LayoutBuilder(builder:(context,cons){
+      final size=Size(cons.maxWidth,cons.maxHeight);
+      return Stack(children:[
+        Positioned.fill(child:AnimatedSwitcher(duration:const Duration(milliseconds:650),switchInCurve:Curves.easeOutCubic,
+          switchOutCurve:Curves.easeInCubic,child:KeyedSubtree(key:ValueKey(page),
+            child:page=='room'?_roomScene(size):page=='inside'?_insideScene(size):_aquariumScene(size)))),
+        if(page!='aquarium')Positioned(left:0,right:0,top:0,child:_statusBar()),
+      ]);
+    }));
+}
+
+class CatPainter extends CustomPainter {
+  final String kind; final CatAction action; final bool selected; final double phase;
+  CatPainter({required this.kind,required this.action,required this.selected,required this.phase});
+  @override void paint(Canvas canvas,Size s){
+    final ginger=kind=='ginger';
+    final body=Paint()..color=ginger?const Color(0xffd99855):const Color(0xff77716e);
+    final light=Paint()..color=ginger?const Color(0xffffd6a5):const Color(0xffe6ddd2);
+    final dark=Paint()..color=ginger?const Color(0xffb8753e):const Color(0xff514b4c);
+    final pink=Paint()..color=const Color(0xffe8a4a0);
+    final white=Paint()..color=Colors.white;
+    final bob=(action==CatAction.sleep)?2.0:math.sin(phase*math.pi*2)*2;
+    canvas.save();canvas.translate(0,bob);
+    if(selected){canvas.drawOval(Rect.fromLTWH(8,9,84,91),Paint()..color=sage.withOpacity(.15));}
+    // tail
+    final tail=Path()..moveTo(74,76)..cubicTo(98,66,100,36,82,38)..cubicTo(68,39,75,56,89,51);
+    canvas.drawPath(tail,Paint()..color=body.color..style=PaintingStyle.stroke..strokeWidth=9..strokeCap=StrokeCap.round);
+    // body
+    canvas.drawOval(Rect.fromLTWH(22,48,58,47),body);
+    canvas.drawOval(Rect.fromLTWH(39,59,27,29),light);
+    // ears and head
+    final ears=Path()..moveTo(25,36)..lineTo(28,8)..lineTo(48,24)..lineTo(68,8)..lineTo(75,37)..close();
+    canvas.drawPath(ears,dark);canvas.drawPath(ears,body);
+    canvas.drawCircle(const Offset(50,39),28,body);
+    canvas.drawOval(Rect.fromLTWH(34,43,32,17),light);
+    // eyes blink occasionally
+    final blink=(phase>.92 || action==CatAction.sleep);
+    final eye=Paint()..color=const Color(0xff342d2a)..strokeWidth=2.4..strokeCap=StrokeCap.round;
+    if(blink){
+      canvas.drawLine(const Offset(37,38),const Offset(43,38),eye);
+      canvas.drawLine(const Offset(57,38),const Offset(63,38),eye);
+    }else{
+      canvas.drawCircle(const Offset(40,37),2.6,eye);canvas.drawCircle(const Offset(60,37),2.6,eye);
+    }
+    canvas.drawCircle(const Offset(50,47),2.4,pink);
+    canvas.drawLine(const Offset(50,49),const Offset(47,52),eye);
+    canvas.drawLine(const Offset(50,49),const Offset(53,52),eye);
+    canvas.drawOval(Rect.fromLTWH(30,55,12,8),light);canvas.drawOval(Rect.fromLTWH(59,55,12,8),light);
+    // action overlays
+    if(action==CatAction.eat||action==CatAction.drink){
+      canvas.drawArc(Rect.fromLTWH(43,49,14,9),0,math.pi, false,Paint()..color=dark.color..style=PaintingStyle.stroke..strokeWidth=2);
+      canvas.drawCircle(const Offset(52,63),2,white);
+    }else if(action==CatAction.groom){
+      canvas.drawLine(const Offset(67,66),const Offset(58,49),Paint()..color=body.color..strokeWidth=7..strokeCap=StrokeCap.round);
+    }else if(action==CatAction.stretch){
+      canvas.drawOval(Rect.fromLTWH(14,70,25,11),body);
+      canvas.drawOval(Rect.fromLTWH(69,70,22,11),body);
+    }else if(action==CatAction.play){
+      canvas.drawCircle(Offset(88,80+math.sin(phase*6)*5),5,Paint()..color=const Color(0xffe6a5a0));
+    }else if(action==CatAction.yawn){
+      canvas.drawOval(Rect.fromLTWH(45,48,11,13),Paint()..color=const Color(0xff7a4d50));
+    }else if(action==CatAction.scratch){
+      canvas.drawLine(const Offset(72,58),const Offset(83,42),Paint()..color=body.color..strokeWidth=7..strokeCap=StrokeCap.round);
+    }else if(action==CatAction.litter){
+      canvas.drawOval(Rect.fromLTWH(14,86,12,6),Paint()..color=const Color(0xff9a775e));
+    }
+    canvas.restore();
+  }
+  @override bool shouldRepaint(covariant CatPainter old)=>true;
+}
+
+class RoomPainter extends CustomPainter {
+  @override void paint(Canvas c,Size s){
+    c.drawRect(Offset.zero& s,Paint()..color=const Color(0xffffefd8));
+    final floor=Path()..moveTo(0,s.height*.76)..lineTo(s.width,s.height*.76)..lineTo(s.width,s.height)..lineTo(0,s.height)..close();
+    c.drawPath(floor,Paint()..color=const Color(0xffd7b98d));
+    final line=Paint()..color=const Color(0xffbd9c72)..strokeWidth=1;
+    for(int i=0;i<8;i++){final y=s.height*(.78+i*.03);c.drawLine(Offset(0,y),Offset(s.width,y),line);}
+    for(int i=0;i<10;i++){final x=s.width*i/9;c.drawLine(Offset(x,s.height*.76),Offset(x+(i-4)*15,s.height),line);}
+    // window / framed art
+    c.drawRect(Rect.fromLTWH(s.width*.37,s.height*.10,s.width*.25,s.height*.32),Paint()..color=const Color(0xffc7a77e));
+    c.drawRect(Rect.fromLTWH(s.width*.38,s.height*.115,s.width*.23,s.height*.29),Paint()..color=const Color(0xfffff8e9));
+    // sofa
+    final sofa=Paint()..color=const Color(0xffe7d2b8);
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.29,s.height*.50,s.width*.40,s.height*.26),const Radius.circular(14)),sofa);
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.27,s.height*.62,s.width*.44,s.height*.17),const Radius.circular(12)),Paint()..color=const Color(0xffd5bda2));
+    c.drawLine(Offset(s.width*.48,s.height*.51),Offset(s.width*.48,s.height*.74),Paint()..color=const Color(0xffc6aa89)..strokeWidth=2);
+    // coffee table
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.39,s.height*.78,s.width*.24,s.height*.07),const Radius.circular(10)),Paint()..color=const Color(0xffa97e58));
+    c.drawLine(Offset(s.width*.42,s.height*.84),Offset(s.width*.40,s.height*.96),Paint()..color=const Color(0xff8d6849)..strokeWidth=5);
+    c.drawLine(Offset(s.width*.60,s.height*.84),Offset(s.width*.62,s.height*.96),Paint()..color=const Color(0xff8d6849)..strokeWidth=5);
+    // plant
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.08,s.height*.63,45,65),const Radius.circular(12)),Paint()..color=const Color(0xfff4e3c9));
+    final leaf=Paint()..color=const Color(0xff77966d);
+    for(int i=0;i<8;i++){
+      final x=s.width*.10+(i%2)*30, y=s.height*(.42+(i~/2)*.045);
+      c.drawOval(Rect.fromCenter(center:Offset(x,y),width:23,height:42),leaf);
+    }
+    // hanging plant and side cabinet
+    c.drawRect(Rect.fromLTWH(s.width*.80,s.height*.60,s.width*.13,s.height*.17),Paint()..color=const Color(0xffb78f68));
+    c.drawRect(Rect.fromLTWH(s.width*.80,s.height*.60,s.width*.13,s.height*.025),Paint()..color=const Color(0xff8c684b));
+    c.drawRect(Rect.fromLTWH(s.width*.84,s.height*.39,40,45),Paint()..color=const Color(0xffe0cba9));
+  }
+  @override bool shouldRepaint(covariant CustomPainter old)=>false;
+}
+class InsidePainter extends CustomPainter {
+  @override void paint(Canvas c,Size s){
+    c.drawRect(Offset.zero&s,Paint()..shader=const LinearGradient(colors:[Color(0xfffff0dc),Color(0xffe7c9a8)]).createShader(Offset.zero&s));
+    c.drawRect(Rect.fromLTWH(0,s.height*.76,s.width,s.height*.24),Paint()..color=const Color(0xffd8b98e));
+    for(int i=0;i<7;i++)c.drawLine(Offset(0,s.height*(.78+i*.03)),Offset(s.width,s.height*(.78+i*.03)),Paint()..color=const Color(0xffc7a77b));
+    // shelves
+    final wood=Paint()..color=const Color(0xffb98f69);
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.03,s.height*.20,s.width*.20,s.height*.035),const Radius.circular(8)),wood);
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.04,s.height*.42,s.width*.18,s.height*.03),const Radius.circular(8)),wood);
+    // scratch posts
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.08,s.height*.24,20,s.height*.48),const Radius.circular(8)),Paint()..color=const Color(0xffbd7565));
+    // litter box
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.04,s.height*.67,s.width*.18,s.height*.12),const Radius.circular(12)),Paint()..color=const Color(0xffd4a778));
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.06,s.height*.67,s.width*.14,s.height*.035),const Radius.circular(8)),Paint()..color=const Color(0xffe8d9bf));
+    // feeder/water
+    c.drawOval(Rect.fromLTWH(s.width*.28,s.height*.72,70,23),Paint()..color=const Color(0xffc98d66));
+    c.drawOval(Rect.fromLTWH(s.width*.40,s.height*.72,70,23),Paint()..color=const Color(0xff86b8b6));
+    // small wall hanging feathers
+    for(int i=0;i<3;i++){
+      final x=s.width*(.57+i*.11);
+      c.drawLine(Offset(x,s.height*.02),Offset(x+10,s.height*.23),Paint()..color=const Color(0xff9b8064)..strokeWidth=2);
+      c.drawOval(Rect.fromCenter(center:Offset(x+10,s.height*.23),width:13,height:30),Paint()..color=const Color(0xff9dbb9a));
+    }
+  }
+  @override bool shouldRepaint(covariant CustomPainter old)=>false;
+}
+class CatTreePainter extends CustomPainter {
+  @override void paint(Canvas c,Size s){
+    final post=Paint()..color=const Color(0xffbd7567);
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.22,s.height*.24,s.width*.10,s.height*.72),const Radius.circular(5)),post);
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.72,s.height*.55,s.width*.10,s.height*.41),const Radius.circular(5)),post);
+    final shelf=Paint()..color=const Color(0xff8fc1ad);
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(0,s.height*.50,s.width,s.height*.045),const Radius.circular(7)),shelf);
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(0,s.height*.80,s.width*.98,s.height*.045),const Radius.circular(7)),shelf);
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.40,s.height*.84,s.width*.52,s.height*.16),const Radius.circular(12)),Paint()..color=const Color(0xffefb87e));
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.53,s.height*.90,s.width*.28,s.height*.10),const Radius.circular(24)),Paint()..color=const Color(0xff514052));
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.02,0,s.width*.90,s.height*.30),const Radius.circular(35)),Paint()..color=const Color(0xfff3bd8e));
+    c.drawCircle(Offset(s.width*.80,s.height*.14),s.width*.13,Paint()..color=const Color(0xff514052));
+    // cat-head logo
+    final head=Path()..moveTo(s.width*.23,s.height*.15)..lineTo(s.width*.22,s.height*.05)..lineTo(s.width*.37,s.height*.11)..lineTo(s.width*.50,s.height*.05)..lineTo(s.width*.53,s.height*.16)..close();
+    c.drawPath(head,Paint()..color=const Color(0xff514052));
+  }
+  @override bool shouldRepaint(covariant CustomPainter old)=>false;
+}
+class AquariumPainter extends CustomPainter {
+  @override void paint(Canvas c,Size s){
+    c.drawRRect(RRect.fromRectAndRadius(Offset.zero& s,const Radius.circular(18)),Paint()..color=const Color(0xff5da7a4));
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(5,5,s.width-10,s.height-10),const Radius.circular(14)),Paint()..shader=const LinearGradient(colors:[Color(0xffb4e8df),Color(0xff367d89)]).createShader(Offset.zero&s));
+    for(int i=0;i<4;i++){
+      final x=s.width*(.16+i*.20), y=s.height*(.38+(i%2)*.22);
+      final p=Paint()..color=i.isEven?const Color(0xffffd08e):const Color(0xfff6a99b);
+      c.drawOval(Rect.fromCenter(center:Offset(x,y),width:34,height:19),p);
+      final tail=Path()..moveTo(x-15,y)..lineTo(x-28,y-9)..lineTo(x-28,y+9)..close();c.drawPath(tail,p);
+      c.drawCircle(Offset(x+10,y-2),1.7,Paint()..color=ink);
+    }
+    for(int i=0;i<5;i++){
+      final x=s.width*(.08+i*.18);
+      c.drawLine(Offset(x,s.height*.94),Offset(x+math.sin(i)*10,s.height*.60),Paint()..color=const Color(0xff78b68d)..strokeWidth=5..strokeCap=StrokeCap.round);
+    }
+  }
+  @override bool shouldRepaint(covariant CustomPainter old)=>false;
+}
+class AquariumClosePainter extends CustomPainter {
+  final Offset? foodAt; final double phase;
+  AquariumClosePainter({required this.foodAt,required this.phase});
+  @override void paint(Canvas c,Size s){
+    c.drawRect(Offset.zero&s,Paint()..shader=const LinearGradient(colors:[Color(0xff9bd9d5),Color(0xff397e91)]).createShader(Offset.zero&s));
+    // glass frame
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s.width*.07,s.height*.08,s.width*.86,s.height*.82),const Radius.circular(35)),
+      Paint()..color=const Color(0xffdff7f0).withOpacity(.18)..style=PaintingStyle.stroke..strokeWidth=12);
+    for(int i=0;i<9;i++){
+      final x=s.width*(.10+(i%5)*.19), y=s.height*(.18+(i%4)*.18);
+      final fish=Paint()..color=[const Color(0xffffd08e),const Color(0xfff5a69c),const Color(0xfff3e7ad)][i%3];
+      final xx=x+math.sin(phase*math.pi*2+i)*18;
+      c.drawOval(Rect.fromCenter(center:Offset(xx,y),width:65,height:37),fish);
+      final tail=Path()..moveTo(xx-28,y)..lineTo(xx-48,y-18)..lineTo(xx-48,y+18)..close();c.drawPath(tail,fish);
+      c.drawCircle(Offset(xx+20,y-5),3,Paint()..color=ink);
+    }
+    for(int i=0;i<12;i++){
+      final x=s.width*(.05+i*.08);
+      final sway=math.sin(phase*math.pi*2+i)*12;
+      c.drawLine(Offset(x,s.height*.95),Offset(x+sway,s.height*(.65+(i%3)*.06)),
+        Paint()..color=const Color(0xff7cbd91)..strokeWidth=6..strokeCap=StrokeCap.round);
+    }
+    if(foodAt!=null){
+      final p=Offset(foodAt!.dx*s.width,foodAt!.dy*s.height);
+      for(int i=0;i<7;i++)c.drawCircle(Offset(p.dx+(i-3)*7,p.dy+(i%2)*5),3,Paint()..color=const Color(0xfff7df9b));
+    }
+  }
+  @override bool shouldRepaint(covariant AquariumClosePainter old)=>old.foodAt!=foodAt||old.phase!=phase;
+}
+class BedPainter extends CustomPainter {
+  @override void paint(Canvas c,Size s){
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(0,10,s.width,s.height-10),const Radius.circular(18)),Paint()..color=const Color(0xffb98f72));
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(5,0,s.width-10,s.height-17),const Radius.circular(16)),Paint()..color=const Color(0xfff5d9c0));
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(12,7,s.width-24,s.height-30),const Radius.circular(13)),Paint()..color=const Color(0xffe7b5a2));
+  }
+  @override bool shouldRepaint(covariant BedPainter old)=>false;
+}
+class BallPainter extends CustomPainter {
+  @override void paint(Canvas c,Size s){
+    c.drawCircle(Offset(s.width/2,s.height/2),s.width*.42,Paint()..color=const Color(0xffe8a7a0));
+    c.drawArc(Rect.fromCircle(center:Offset(s.width/2,s.height/2),radius:s.width*.35),-.8,1.8,false,
+      Paint()..color=Colors.white.withOpacity(.8)..style=PaintingStyle.stroke..strokeWidth=3);
+  }
+  @override bool shouldRepaint(covariant BallPainter old)=>false;
+}
+class SwingToy extends StatefulWidget {
+  final VoidCallback onTap; const SwingToy({super.key,required this.onTap});
+  @override State<SwingToy> createState()=>_SwingToyState();
+}
+class _SwingToyState extends State<SwingToy> with SingleTickerProviderStateMixin {
+  late AnimationController a;
+  @override void initState(){super.initState();a=AnimationController(vsync:this,duration:const Duration(seconds:2))..repeat(reverse:true);}
+  @override void dispose(){a.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>GestureDetector(onTap:widget.onTap,child:AnimatedBuilder(animation:a,builder:(context,_)=>
+    Transform.rotate(angle:(a.value-.5)*.6,child:Column(children:[
+      Container(width:2,height:34,color:const Color(0xff9e876d)),
+      Container(width:23,height:23,decoration:const BoxDecoration(shape:BoxShape.circle,color:Color(0xff86c5b0)))
+    ]))));
+}
+class Butterfly extends StatefulWidget {
+  final VoidCallback onTap; const Butterfly({super.key,required this.onTap});
+  @override State<Butterfly> createState()=>_ButterflyState();
+}
+class _ButterflyState extends State<Butterfly> with SingleTickerProviderStateMixin {
+  late AnimationController a;
+  @override void initState(){super.initState();a=AnimationController(vsync:this,duration:const Duration(milliseconds:900))..repeat(reverse:true);}
+  @override void dispose(){a.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>GestureDetector(onTap:widget.onTap,child:AnimatedBuilder(animation:a,builder:(context,_)=>
+    Transform.translate(offset:Offset(0,math.sin(a.value*math.pi*2)*12),child:Icon(Icons.flutter_dash,size:30,color:const Color(0xffd69a9d)))));
+}
+class EarsPainter extends CustomPainter {
+  @override void paint(Canvas c,Size s){
+    final p=Paint()..color=const Color(0xff77716e);
+    final a=Path()..moveTo(10,60)..lineTo(20,8)..lineTo(48,45)..close();
+    final b=Path()..moveTo(58,45)..lineTo(87,8)..lineTo(98,60)..close();
+    c.drawPath(a,p);c.drawPath(b,p);
+    c.drawPath(a,Paint()..color=const Color(0xffe8a4a0));
+    c.drawPath(b,Paint()..color=const Color(0xffe8a4a0));
+  }
+  @override bool shouldRepaint(covariant EarsPainter old)=>false;
+}
