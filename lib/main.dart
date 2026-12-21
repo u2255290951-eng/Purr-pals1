@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -428,7 +428,7 @@ class _GameScreenState extends State<GameScreen>
 
     if (!waterAvailable) {
       _toast('В поилке нет воды');
-      return;
+            return;
     }
 
     if (c.asleep) {
@@ -615,7 +615,7 @@ class _GameScreenState extends State<GameScreen>
             child: LinearProgressIndicator(
               value: value / 100,
               minHeight: 7,
-              backgroundColor: Colors.white.withOpacity(.65),
+              backgroundColor: Colors.white.withValues(alpha: .65),
               color: value < 25
                   ? const Color(0xffd77e6c)
                   : sage,
@@ -636,7 +636,7 @@ class _GameScreenState extends State<GameScreen>
               padding: const EdgeInsets.all(7),
               margin: const EdgeInsets.only(right: 8),
               decoration: BoxDecoration(
-                color: Colors.white.withOpacity(.88),
+                color: Colors.white.withValues(alpha: .88),
                 borderRadius: BorderRadius.circular(13),
               ),
               child: Column(
@@ -678,7 +678,7 @@ class _GameScreenState extends State<GameScreen>
   ) => Tooltip(
     message: tip,
     child: Material(
-      color: Colors.white.withOpacity(.92),
+      color: Colors.white.withValues(alpha: .92),
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
@@ -703,7 +703,7 @@ class _GameScreenState extends State<GameScreen>
     style: ElevatedButton.styleFrom(
       backgroundColor: active
           ? const Color(0xffdcebd4)
-          : Colors.white.withOpacity(.94),
+          : Colors.white.withValues(alpha: .94),
       foregroundColor: ink,
       padding: const EdgeInsets.symmetric(
         horizontal: 10,
@@ -781,7 +781,7 @@ class _GameScreenState extends State<GameScreen>
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(.9),
+                            color: Colors.white.withValues(alpha: .9),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
@@ -858,7 +858,7 @@ class _GameScreenState extends State<GameScreen>
         _cat(cats[i], i, size),
       Positioned(
         right: 16,
-        bottom: 13,
+                bottom: 13,
         child: _pill(
           'Открыть домик',
           Icons.cottage,
@@ -871,7 +871,7 @@ class _GameScreenState extends State<GameScreen>
         child: Text(
           'Маленький мир больших мурлыканий',
           style: TextStyle(
-            color: ink.withOpacity(.75),
+            color: ink.withValues(alpha: .75),
             fontSize: 12,
             fontWeight: FontWeight.w600,
           ),
@@ -968,7 +968,7 @@ class _GameScreenState extends State<GameScreen>
       if (catsEntering)
         Positioned.fill(
           child: Container(
-            color: cream.withOpacity(.7),
+            color: cream.withValues(alpha: .7),
             child: const Center(
               child: Text(
                 'Котики идут исследовать домик…',
@@ -1088,7 +1088,7 @@ class _GameScreenState extends State<GameScreen>
         child: Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: Colors.white.withOpacity(.85),
+            color: Colors.white.withValues(alpha: .85),
             borderRadius: BorderRadius.circular(12),
           ),
           child: const Text(
@@ -1191,8 +1191,8 @@ class CatPainter extends CustomPainter {
 
     if (selected) {
       canvas.drawOval(
-        Rect.fromLTWH(8, 9, 84, 91),
-        Paint()..color = sage.withOpacity(.15),
+        const Rect.fromLTWH(8, 9, 84, 91),
+        Paint()..color = sage.withValues(alpha: .15),
       );
     }
 
@@ -1210,8 +1210,8 @@ class CatPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    canvas.drawOval(Rect.fromLTWH(22, 48, 58, 47), body);
-    canvas.drawOval(Rect.fromLTWH(39, 59, 27, 29), light);
+    canvas.drawOval(const Rect.fromLTWH(22, 48, 58, 47), body);
+    canvas.drawOval(const Rect.fromLTWH(39, 59, 27, 29), light);
 
     final ears = Path()
       ..moveTo(25, 36)
@@ -1224,7 +1224,7 @@ class CatPainter extends CustomPainter {
     canvas.drawPath(ears, dark);
     canvas.drawPath(ears, body);
     canvas.drawCircle(const Offset(50, 39), 28, body);
-    canvas.drawOval(Rect.fromLTWH(34, 43, 32, 17), light);
+    canvas.drawOval(const Rect.fromLTWH(34, 43, 32, 17), light);
 
     final blink = phase > .92 || action == CatAction.sleep;
 
@@ -1261,12 +1261,12 @@ class CatPainter extends CustomPainter {
       eye,
     );
 
-    canvas.drawOval(Rect.fromLTWH(30, 55, 12, 8), light);
-    canvas.drawOval(Rect.fromLTWH(59, 55, 12, 8), light);
+    canvas.drawOval(const Rect.fromLTWH(30, 55, 12, 8), light);
+    canvas.drawOval(const Rect.fromLTWH(59, 55, 12, 8), light);
 
     if (action == CatAction.eat || action == CatAction.drink) {
       canvas.drawArc(
-        Rect.fromLTWH(43, 49, 14, 9),
+        const Rect.fromLTWH(43, 49, 14, 9),
         0,
         math.pi,
         false,
@@ -1286,9 +1286,9 @@ class CatPainter extends CustomPainter {
           ..strokeCap = StrokeCap.round,
       );
     } else if (action == CatAction.stretch) {
-      canvas.drawOval(Rect.fromLTWH(14, 70, 25, 11), body);
-      canvas.drawOval(Rect.fromLTWH(69, 70, 22, 11), body);
-    } else if (action == CatAction.play) {
+      canvas.drawOval(const Rect.fromLTWH(14, 70, 25, 11), body);
+      canvas.drawOval(const Rect.fromLTWH(69, 70, 22, 11), body);
+          } else if (action == CatAction.play) {
       canvas.drawCircle(
         Offset(88, 80 + math.sin(phase * 6) * 5),
         5,
@@ -1296,7 +1296,7 @@ class CatPainter extends CustomPainter {
       );
     } else if (action == CatAction.yawn) {
       canvas.drawOval(
-        Rect.fromLTWH(45, 48, 11, 13),
+        const Rect.fromLTWH(45, 48, 11, 13),
         Paint()..color = const Color(0xff7a4d50),
       );
     } else if (action == CatAction.scratch) {
@@ -1310,7 +1310,7 @@ class CatPainter extends CustomPainter {
       );
     } else if (action == CatAction.litter) {
       canvas.drawOval(
-        Rect.fromLTWH(14, 86, 12, 6),
+        const Rect.fromLTWH(14, 86, 12, 6),
         Paint()..color = const Color(0xff9a775e),
       );
     }
@@ -1718,7 +1718,7 @@ class CatTreePainter extends CustomPainter {
       RRect.fromRectAndRadius(
         Rect.fromLTWH(
           s.width * .02,
-          0,
+                    0,
           s.width * .90,
           s.height * .30,
         ),
@@ -1859,7 +1859,7 @@ class AquariumClosePainter extends CustomPainter {
         const Radius.circular(35),
       ),
       Paint()
-        ..color = const Color(0xffdff7f0).withOpacity(.18)
+        ..color = const Color(0xffdff7f0).withValues(alpha: .18)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 12,
     );
@@ -1992,7 +1992,7 @@ class BallPainter extends CustomPainter {
       1.8,
       false,
       Paint()
-        ..color = Colors.white.withOpacity(.8)
+        ..color = Colors.white.withValues(alpha: .8)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3,
     );
