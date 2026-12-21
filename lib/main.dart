@@ -42,6 +42,8 @@ class CatModel {
   bool asleep = false;
   CatAction action = CatAction.idle;
   int actionTicks = 0;
+  DateTime lastMealAt = DateTime.now();
+  DateTime lastDrinkAt = DateTime.now();
 
   Map<String, dynamic> toJson() => {
     'name': name,
@@ -53,6 +55,8 @@ class CatModel {
     'fun': fun,
     'energy': energy,
     'asleep': asleep,
+    'lastMealAt': lastMealAt.toIso8601String(),
+    'lastDrinkAt': lastDrinkAt.toIso8601String(),
   };
 
   factory CatModel.fromJson(Map<String, dynamic> j) => CatModel(
@@ -65,7 +69,9 @@ class CatModel {
     ..thirst = (j['thirst'] ?? 82).toDouble()
     ..fun = (j['fun'] ?? 35).toDouble()
     ..energy = (j['energy'] ?? 80).toDouble()
-    ..asleep = j['asleep'] ?? false;
+    ..asleep = j['asleep'] ?? false
+    ..lastMealAt = DateTime.tryParse(j['lastMealAt'] ?? '') ?? DateTime.now()
+    ..lastDrinkAt = DateTime.tryParse(j['lastDrinkAt'] ?? '') ?? DateTime.now();
 }
 
 class PurrPalsApp extends StatelessWidget {
@@ -95,26 +101,23 @@ class _GameScreenState extends State<GameScreen>
   final AudioPlayer sfx = AudioPlayer();
 
   late List<CatModel> cats;
-  Timer? simTimer, saveTimer, petTimer;
+  Timer? simTimer, saveTimer, petTimer, aquariumFoodTimer;
 
   String page = 'room';
-  bool foodAvailable = true, waterAvailable = true;
-  DateTime? foodFilledAt, waterFilledAt, lastSavedAt;
+  int foodServings = 6, waterServings = 6;
+  DateTime? foodFilledAt, waterFilledAt;
+  Offset featherPosition = const Offset(.52, .72);
+  bool fishingActive = false;
+  final Set<int> draggingCats = <int>{};
   int litterCount = 0;
   int selected = -1;
   bool petActive = false;
   bool catsEntering = false;
   bool showFishEars = false;
-  bool aquariumFood = false;
   Offset? aquariumFoodAt;
-
-  final List<Offset> bubbles = List.generate(
-    10,
-    (i) => Offset((i * 37 % 100) / 100, (i * 19 % 100) / 100),
-  );
+  DateTime? aquariumFoodPlacedAt;
 
   final math.Random rng = math.Random();
-  late AnimationController sceneController;
   late AnimationController catController;
 
   @override
@@ -125,11 +128,6 @@ class _GameScreenState extends State<GameScreen>
       CatModel(name: 'Снежок', kind: 'gray', x: .48, y: .60),
       CatModel(name: 'Рыжик', kind: 'ginger', x: .68, y: .61),
     ];
-
-    sceneController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 700),
-    );
 
     catController = AnimationController(
       vsync: this,
@@ -164,8 +162,12 @@ class _GameScreenState extends State<GameScreen>
                   ))
               .toList();
 
-          foodAvailable = decoded['food'] ?? true;
-          waterAvailable = decoded['water'] ?? true;
+          foodServings = (decoded['foodServings'] ??
+              ((decoded['food'] ?? true) ? 6 : 0)) as int;
+          waterServings = (decoded['waterServings'] ??
+              ((decoded['water'] ?? true) ? 6 : 0)) as int;
+          foodServings = foodServings.clamp(0, 6).toInt();
+          waterServings = waterServings.clamp(0, 6).toInt();
           litterCount = decoded['litter'] ?? 0;
 
           foodFilledAt = decoded['foodAt'] == null
@@ -221,12 +223,12 @@ class _GameScreenState extends State<GameScreen>
 
     if (foodFilledAt != null &&
         DateTime.now().difference(foodFilledAt!).inHours >= 12) {
-      foodAvailable = false;
+      foodServings = 0;
     }
 
     if (waterFilledAt != null &&
         DateTime.now().difference(waterFilledAt!).inHours >= 12) {
-      waterAvailable = false;
+      waterServings = 0;
     }
   }
 
@@ -235,8 +237,10 @@ class _GameScreenState extends State<GameScreen>
 
     final data = {
       'cats': cats.map((c) => c.toJson()).toList(),
-      'food': foodAvailable,
-      'water': waterAvailable,
+      'food': foodServings > 0,
+      'water': waterServings > 0,
+      'foodServings': foodServings,
+      'waterServings': waterServings,
       'litter': litterCount,
       'foodAt': foodFilledAt?.toIso8601String(),
       'waterAt': waterFilledAt?.toIso8601String(),
@@ -253,12 +257,12 @@ class _GameScreenState extends State<GameScreen>
 
     if (foodFilledAt != null &&
         now.difference(foodFilledAt!).inHours >= 12) {
-      foodAvailable = false;
+      foodServings = 0;
     }
 
     if (waterFilledAt != null &&
         now.difference(waterFilledAt!).inHours >= 12) {
-      waterAvailable = false;
+      waterServings = 0;
     }
 
     for (int i = 0; i < cats.length; i++) {
@@ -266,16 +270,24 @@ class _GameScreenState extends State<GameScreen>
 
       if (c.asleep) {
         c.energy = (c.energy + .12).clamp(0, 100).toDouble();
-        c.hunger = (c.hunger - .025).clamp(0, 100).toDouble();
-        c.thirst = (c.thirst - .04).clamp(0, 100).toDouble();
+        c.hunger = (c.hunger - .008).clamp(0, 100).toDouble();
+        c.thirst = (c.thirst - .010).clamp(0, 100).toDouble();
         c.fun = (c.fun - .015).clamp(0, 100).toDouble();
         continue;
       }
 
-      c.hunger = (c.hunger - .065).clamp(0, 100).toDouble();
-      c.thirst = (c.thirst - .085).clamp(0, 100).toDouble();
+      c.hunger = (c.hunger - .022).clamp(0, 100).toDouble();
+      c.thirst = (c.thirst - .022).clamp(0, 100).toDouble();
       c.fun = (c.fun + .045).clamp(0, 100).toDouble();
       c.energy = (c.energy - .035).clamp(0, 100).toDouble();
+
+      if (page == 'inside' &&
+          ((c.hunger < 76 &&
+                  now.difference(c.lastMealAt).inMinutes >= 15 + (i * 3)) ||
+              (c.thirst < 76 &&
+                  now.difference(c.lastDrinkAt).inMinutes >= 16 + (i * 3)))) {
+        page = 'room';
+      }
 
       if (c.actionTicks > 0) {
         c.actionTicks--;
@@ -283,59 +295,82 @@ class _GameScreenState extends State<GameScreen>
         continue;
       }
 
-      if (page == 'inside' && rng.nextDouble() < .025) {
-        if (c.hunger < 62 && foodAvailable) {
-          c.action = CatAction.walk;
-          c.actionTicks = 3;
-          _goTo(i, .17, .72);
-        } else if (c.thirst < 62 && waterAvailable) {
-          c.action = CatAction.walk;
-          c.actionTicks = 3;
-          _goTo(i, .31, .72);
-        } else if (c.energy < 25) {
-          c.action = CatAction.yawn;
-          c.actionTicks = 2;
-        } else if (rng.nextDouble() < .18) {
-          c.action = CatAction.yawn;
-          c.actionTicks = 3;
-          _sound('yawn');
-        } else if (rng.nextDouble() < .35) {
-          c.action = CatAction.groom;
-          c.actionTicks = 3;
-        } else if (rng.nextDouble() < .48) {
-          c.action = CatAction.scratch;
-          c.actionTicks = 3;
-          _sound('scratch');
-        } else {
-          c.action = CatAction.play;
-          c.actionTicks = 3;
-          _sound('meow');
-        }
+      // Cats wander naturally in both rooms.
+      if (c.action == CatAction.idle && rng.nextDouble() < .018) {
+        c.action = CatAction.walk;
+        c.actionTicks = 3;
+        _goTo(
+          i,
+          page == 'room'
+              ? (.08 + rng.nextDouble() * .82)
+              : (.05 + rng.nextDouble() * .84),
+          .48 + rng.nextDouble() * .28,
+        );
       }
 
-      if (page == 'inside' &&
-          c.action == CatAction.idle &&
-          c.hunger < 55 &&
-          foodAvailable &&
-          rng.nextDouble() < .025) {
+      // Each cat may use one shared serving after roughly 15–20 minutes.
+      if (page == 'room' && c.action == CatAction.idle &&
+          foodServings > 0 && c.hunger < 76 &&
+          now.difference(c.lastMealAt).inMinutes >= 15 + (i * 3)) {
+        c.x = .16;
+        c.y = .58;
         c.action = CatAction.eat;
         c.actionTicks = 5;
-        c.hunger = (c.hunger + 20).clamp(0, 100).toDouble();
+        c.lastMealAt = now;
+        c.hunger = (c.hunger + 34).clamp(0, 100).toDouble();
+        foodServings = (foodServings - 1).clamp(0, 6).toInt();
         _sound('food_crunch');
-      } else if (page == 'inside' &&
-          c.action == CatAction.idle &&
-          c.thirst < 55 &&
-          waterAvailable &&
-          rng.nextDouble() < .025) {
+      } else if (page == 'room' && c.action == CatAction.idle &&
+          waterServings > 0 && c.thirst < 76 &&
+          now.difference(c.lastDrinkAt).inMinutes >= 16 + (i * 3)) {
+        c.x = .30;
+        c.y = .58;
         c.action = CatAction.drink;
         c.actionTicks = 5;
-        c.thirst = (c.thirst + 22).clamp(0, 100).toDouble();
+        c.lastDrinkAt = now;
+        c.thirst = (c.thirst + 36).clamp(0, 100).toDouble();
+        waterServings = (waterServings - 1).clamp(0, 6).toInt();
         _sound('water_lap');
-      } else if (page == 'inside' && rng.nextDouble() < .006) {
+      } else if (page == 'inside' &&
+          c.action == CatAction.idle &&
+          rng.nextDouble() < .0015) {
+        page = 'room';
+        c.action = CatAction.walk;
+        c.actionTicks = 3;
+      } else if (page == 'room' &&
+          c.action == CatAction.idle &&
+          rng.nextDouble() < .0015) {
+        c.x = .39;
+        c.y = .58;
         litterCount = (litterCount + 1).clamp(0, 10).toInt();
         c.action = CatAction.litter;
         c.actionTicks = 3;
         _sound('litter');
+      } else if (page == 'inside' && c.action == CatAction.idle &&
+          rng.nextDouble() < .012) {
+        if (c.energy < 25) {
+          c.action = CatAction.yawn;
+          c.actionTicks = 3;
+          _sound('yawn');
+        } else if (rng.nextDouble() < .5) {
+          c.action = CatAction.groom;
+          c.actionTicks = 4;
+        } else {
+          c.action = CatAction.scratch;
+          c.actionTicks = 4;
+          _sound('scratch');
+        }
+      }
+
+      if (fishingActive && !c.asleep) {
+        final dx = featherPosition.dx - c.x;
+        final dy = featherPosition.dy - c.y;
+        c.x = (c.x + dx.clamp(-.045, .045)).clamp(.02, .88).toDouble();
+        c.y = (c.y + dy.clamp(-.045, .045)).clamp(.16, .80).toDouble();
+        if (dx.abs() < .07 && dy.abs() < .08) {
+          c.action = CatAction.play;
+          c.actionTicks = 2;
+        }
       }
     }
 
@@ -387,66 +422,16 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _refillFood() {
-    setState(() => foodAvailable = true);
+    setState(() => foodServings = 6);
     foodFilledAt = DateTime.now();
     _sound('tap');
     _save();
   }
 
   void _refillWater() {
-    setState(() => waterAvailable = true);
+    setState(() => waterServings = 6);
     waterFilledAt = DateTime.now();
     _sound('tap');
-    _save();
-  }
-
-  void _feedCat(int i) {
-    final c = cats[i];
-
-    if (!foodAvailable) {
-      _toast('Кормушка пустая — нажми «Наполнить»');
-      return;
-    }
-
-    if (c.asleep) {
-      _toast('${c.name} спит');
-      return;
-    }
-
-    c.x = .15;
-    c.y = .61;
-
-    setState(() => c.action = CatAction.eat);
-    _sound('food_crunch');
-
-    c.hunger = (c.hunger + 32).clamp(0, 100).toDouble();
-    c.actionTicks = 7;
-
-    _save();
-  }
-
-  void _drinkCat(int i) {
-    final c = cats[i];
-
-    if (!waterAvailable) {
-      _toast('В поилке нет воды');
-            return;
-    }
-
-    if (c.asleep) {
-      _toast('${c.name} спит');
-      return;
-    }
-
-    c.x = .30;
-    c.y = .61;
-
-    setState(() => c.action = CatAction.drink);
-    _sound('water_lap');
-
-    c.thirst = (c.thirst + 34).clamp(0, 100).toDouble();
-    c.actionTicks = 7;
-
     _save();
   }
 
@@ -480,15 +465,21 @@ class _GameScreenState extends State<GameScreen>
     _save();
   }
 
-  void _sleep(int i) {
+  void _sleep(int i, {int? bedIndex, bool outside = false}) {
     final c = cats[i];
+    final slot = (bedIndex ?? i).clamp(0, 1).toInt();
 
     setState(() {
       c.asleep = true;
       c.action = CatAction.sleep;
       c.actionTicks = 0;
-      c.x = i == 0 ? 0.64 : 0.82;
-      c.y = .56;
+      if (outside || page == 'room') {
+        c.x = slot == 0 ? .57 : .76;
+        c.y = .68;
+      } else {
+        c.x = slot == 0 ? .61 : .79;
+        c.y = .43;
+      }
     });
 
     _sound('sleep');
@@ -557,6 +548,7 @@ class _GameScreenState extends State<GameScreen>
         pos.dx / size.width,
         pos.dy / size.height,
       );
+      aquariumFoodPlacedAt = DateTime.now();
     });
 
     _sound('bubble');
@@ -565,8 +557,14 @@ class _GameScreenState extends State<GameScreen>
       c.fun = (c.fun + 3).clamp(0, 100).toDouble();
     }
 
-    Future.delayed(const Duration(seconds: 10), () {
-      if (mounted) setState(() => aquariumFoodAt = null);
+    aquariumFoodTimer?.cancel();
+    aquariumFoodTimer = Timer(const Duration(seconds: 8), () {
+      if (mounted) {
+        setState(() {
+          aquariumFoodAt = null;
+          aquariumFoodPlacedAt = null;
+        });
+      }
     });
   }
 
@@ -584,8 +582,8 @@ class _GameScreenState extends State<GameScreen>
     simTimer?.cancel();
     saveTimer?.cancel();
     petTimer?.cancel();
+    aquariumFoodTimer?.cancel();
     _save();
-    sceneController.dispose();
     catController.dispose();
     sfx.dispose();
     super.dispose();
@@ -723,14 +721,22 @@ class _GameScreenState extends State<GameScreen>
     final h = size.height;
 
     return AnimatedPositioned(
-      duration: const Duration(milliseconds: 600),
+      duration: draggingCats.contains(i)
+          ? Duration.zero
+          : const Duration(milliseconds: 600),
       curve: Curves.easeInOut,
       left: (c.x * w).clamp(0, w - 100).toDouble(),
       top: (c.y * h).clamp(55, h - 140).toDouble(),
       child: GestureDetector(
         onTap: () {
+          if (selected == i && petActive) return;
           setState(() => selected = i);
           _sound('tap');
+          _pet();
+        },
+        onPanStart: (_) {
+          draggingCats.add(i);
+          if (c.asleep) _wake(i);
         },
         onPanUpdate: (d) {
           if (c.asleep) {
@@ -744,7 +750,9 @@ class _GameScreenState extends State<GameScreen>
           });
         },
         onPanEnd: (_) {
-          if (page == 'inside') _dropCat(i);
+          draggingCats.remove(i);
+          if (page == 'inside' || page == 'room') _dropCat(i);
+          setState(() {});
           _save();
         },
         child: AnimatedBuilder(
@@ -821,9 +829,12 @@ class _GameScreenState extends State<GameScreen>
   void _dropCat(int i) {
     final c = cats[i];
 
-    if (c.x > .56 && c.x < .94 && c.y > .43 && c.y < .72) {
-      _sleep(i);
-    } else if (c.x > .05 && c.x < .24 && c.y > .66) {
+    final onBed = page == 'room'
+        ? c.x > .56 && c.x < .94 && c.y > .64 && c.y < .86
+        : c.x > .56 && c.x < .94 && c.y > .43 && c.y < .72;
+    if (onBed) {
+      _sleep(i, bedIndex: c.x < .75 ? 0 : 1, outside: page == 'room');
+    } else if (page == 'room' && c.x > .05 && c.x < .24 && c.y > .66) {
       c.action = CatAction.litter;
       c.actionTicks = 3;
       litterCount = (litterCount + 1).clamp(0, 10).toInt();
@@ -847,15 +858,41 @@ class _GameScreenState extends State<GameScreen>
         ),
       ),
       Positioned(
-        left: size.width * .27,
-        top: size.height * .43,
-        child: _toyBall(() => _playToy()),
+        left: size.width * .56,
+        top: size.height * .68,
+        child: _bed(0, outside: true),
       ),
       Positioned(
-        right: size.width * .12,
-        top: size.height * .48,
-        child: _toyBall(() => _playToy()),
+        left: size.width * .76,
+        top: size.height * .68,
+        child: _bed(1, outside: true),
       ),
+      Positioned(
+        left: size.width * .10,
+        top: size.height * .66,
+        child: _supplyBowl(
+          icon: Icons.restaurant,
+          label: 'Корм · $foodServings/6',
+          filled: foodServings > 0,
+          onTap: _refillFood,
+        ),
+      ),
+      Positioned(
+        left: size.width * .24,
+        top: size.height * .66,
+        child: _supplyBowl(
+          icon: Icons.water_drop,
+          label: 'Вода · $waterServings/6',
+          filled: waterServings > 0,
+          onTap: _refillWater,
+        ),
+      ),
+      Positioned(
+        left: size.width * .39,
+        top: size.height * .65,
+        child: _litterBox(),
+      ),
+      _featherToy(size),
       for (int i = 0; i < cats.length; i++)
         _cat(cats[i], i, size),
       Positioned(
@@ -918,40 +955,9 @@ class _GameScreenState extends State<GameScreen>
         ),
       ),
       Positioned(
-        left: size.width * .03,
+        left: size.width * .05,
         bottom: size.height * .08,
-        child: _pill(
-          foodAvailable ? 'Кормушка' : 'Наполнить корм',
-          Icons.restaurant,
-          foodAvailable
-              ? () => _feedCat(selected < 0 ? 0 : selected)
-              : _refillFood,
-        ),
-      ),
-      Positioned(
-        left: size.width * .19,
-        bottom: size.height * .08,
-        child: _pill(
-          waterAvailable ? 'Поилка' : 'Налить воду',
-          Icons.water_drop,
-          waterAvailable
-              ? () => _drinkCat(selected < 0 ? 0 : selected)
-              : _refillWater,
-        ),
-      ),
-      Positioned(
-        left: size.width * .35,
-        bottom: size.height * .08,
-        child: _pill(
-          'Лоток · $litterCount/10',
-          Icons.cleaning_services,
-          _litterClean,
-        ),
-      ),
-      Positioned(
-        left: size.width * .52,
-        bottom: size.height * .08,
-        child: _pill('Игрушка', Icons.toys, _playToy),
+        child: _pill('Играть с удочкой', Icons.toys, _playToy),
       ),
       Positioned(
         left: size.width * .66,
@@ -994,13 +1000,6 @@ class _GameScreenState extends State<GameScreen>
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               _pill(
-                petActive ? 'Мур-мур…' : 'Погладить 10 сек',
-                Icons.favorite,
-                _pet,
-                active: petActive,
-              ),
-              const SizedBox(height: 5),
-              _pill(
                 cats[selected].asleep ? 'Разбудить' : 'Уложить спать',
                 cats[selected].asleep
                     ? Icons.wb_sunny
@@ -1013,46 +1012,213 @@ class _GameScreenState extends State<GameScreen>
           ),
         ),
       Positioned(
-        left: size.width * .40,
-        top: size.height * .30,
-        child: SwingToy(onTap: _playToy),
-      ),
-      Positioned(
         right: size.width * .05,
         top: size.height * .18,
         child: Butterfly(onTap: _playToy),
       ),
+      _featherToy(size),
     ],
   );
 
-  Widget _bed(int i) => GestureDetector(
+  Widget _bed(int i, {bool outside = false}) => GestureDetector(
     onTap: () => selected >= 0
         ? (cats[selected].asleep
             ? _wake(selected)
-            : _sleep(selected))
+            : _sleep(selected, bedIndex: i, outside: outside))
         : _toast('Выбери котика и нажми на кроватку'),
-    child: CustomPaint(
-      painter: BedPainter(),
-      child: Center(
-        child: Text(
-          'Кроватка ${i + 1}',
-          style: const TextStyle(
-            color: ink,
-            fontSize: 11,
-            fontWeight: FontWeight.bold,
+    child: SizedBox(
+      width: outside ? 94 : null,
+      height: outside ? 72 : null,
+      child: CustomPaint(
+        painter: BedPainter(),
+        child: Center(
+          child: Text(
+            'Кроватка ${i + 1}',
+            style: const TextStyle(
+              color: ink,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+            ),
           ),
         ),
       ),
     ),
   );
 
-  Widget _toyBall(VoidCallback tap) => GestureDetector(
-    onTap: tap,
-    child: CustomPaint(
-      size: const Size(34, 34),
-      painter: BallPainter(),
+  Widget _supplyBowl({
+    required IconData icon,
+    required String label,
+    required bool filled,
+    required VoidCallback onTap,
+  }) => GestureDetector(
+    onTap: onTap,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 62,
+          height: 34,
+          decoration: BoxDecoration(
+            color: filled ? const Color(0xffe6b98d) : const Color(0xffc7b9a8),
+            borderRadius: const BorderRadius.vertical(
+              bottom: Radius.circular(20),
+              top: Radius.circular(8),
+            ),
+            border: Border.all(color: const Color(0xff9b765b), width: 2),
+          ),
+          child: Icon(icon, color: filled ? const Color(0xff76533b) : Colors.white70),
+        ),
+        const SizedBox(height: 3),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: .88),
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Text(label, style: const TextStyle(fontSize: 9, color: ink)),
+        ),
+      ],
     ),
   );
+
+  Widget _litterBox() => GestureDetector(
+    onTap: _litterClean,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 76,
+          height: 40,
+          decoration: BoxDecoration(
+            color: const Color(0xffe6d7bd),
+            border: Border.all(color: const Color(0xffa98968), width: 2),
+            borderRadius: const BorderRadius.vertical(
+              bottom: Radius.circular(12),
+              top: Radius.circular(5),
+            ),
+          ),
+          child: Stack(
+            children: [
+              for (int i = 0; i < litterCount; i++)
+                Positioned(
+                  left: 8.0 + (i % 5) * 12,
+                  top: 8.0 + (i ~/ 5) * 13,
+                  child: Container(
+                    width: 6,
+                    height: 6,
+                    decoration: const BoxDecoration(
+                      color: Color(0xff8a6041),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 3),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: .88),
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Text('Лоток $litterCount/10', style: const TextStyle(fontSize: 9, color: ink)),
+        ),
+      ],
+    ),
+  );
+
+  Widget _featherToy(Size size) => Positioned(
+    left: (featherPosition.dx * size.width).clamp(0, size.width - 48).toDouble(),
+    top: (featherPosition.dy * size.height).clamp(55, size.height - 55).toDouble(),
+    child: GestureDetector(
+      onPanStart: (_) => setState(() => fishingActive = true),
+      onPanUpdate: (d) {
+        setState(() {
+          featherPosition = Offset(
+            (featherPosition.dx + d.delta.dx / size.width).clamp(.03, .94).toDouble(),
+            (featherPosition.dy + d.delta.dy / size.height).clamp(.18, .88).toDouble(),
+          );
+        });
+      },
+      onPanEnd: (_) => setState(() => fishingActive = false),
+      child: SizedBox(
+        width: 48,
+        height: 48,
+        child: CustomPaint(painter: FeatherPainter()),
+      ),
+    ),
+  );
+
+  Widget _petOverlay(Size size) {
+    final c = cats[selected];
+    return Positioned.fill(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanStart: (_) => _sound('purr'),
+        onPanUpdate: (_) {
+          c.action = CatAction.pet;
+          c.fun = (c.fun + .15).clamp(0, 100).toDouble();
+        },
+        child: Container(
+          color: const Color(0xff3d3028).withValues(alpha: .42),
+          child: Stack(
+            children: [
+              Center(
+                child: Container(
+                  width: math.min(size.width * .48, 340).toDouble(),
+                  height: math.min(size.width * .48, 340).toDouble(),
+                  decoration: BoxDecoration(
+                    color: const Color(0xfffff2df),
+                    borderRadius: BorderRadius.circular(34),
+                    border: Border.all(color: const Color(0xffd8b99a), width: 5),
+                    boxShadow: const [
+                      BoxShadow(color: Colors.black26, blurRadius: 22, spreadRadius: 3),
+                    ],
+                  ),
+                  child: Center(
+                    child: Transform.scale(
+                      scale: 2.45,
+                      child: SizedBox(
+                        width: 100,
+                        height: 105,
+                        child: CustomPaint(
+                          painter: CatPainter(
+                            kind: c.kind,
+                            action: CatAction.pet,
+                            selected: true,
+                            phase: catController.value,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 18,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: .92),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      'Погладь ${c.name} по голове',
+                      style: const TextStyle(color: ink, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _aquariumScene(Size size) => Stack(
     children: [
@@ -1061,6 +1227,12 @@ class _GameScreenState extends State<GameScreen>
           painter: AquariumClosePainter(
             foodAt: aquariumFoodAt,
             phase: catController.value,
+            foodProgress: aquariumFoodPlacedAt == null
+                ? 0.0
+                : (DateTime.now().difference(aquariumFoodPlacedAt!).inMilliseconds /
+                        6000)
+                    .clamp(0.0, 1.0)
+                    .toDouble(),
           ),
         ),
       ),
@@ -1142,6 +1314,8 @@ class _GameScreenState extends State<GameScreen>
                 top: 0,
                 child: _statusBar(),
               ),
+            if (petActive && selected >= 0)
+              _petOverlay(size),
           ],
         );
       },
@@ -1217,9 +1391,9 @@ class CatPainter extends CustomPainter {
 
     final ears = Path()
       ..moveTo(25, 36)
-      ..lineTo(28, 8)
+      ..lineTo(action == CatAction.pet ? 31 : 28, action == CatAction.pet ? 25 : 8)
       ..lineTo(48, 24)
-      ..lineTo(68, 8)
+      ..lineTo(68, action == CatAction.pet ? 25 : 8)
       ..lineTo(75, 37)
       ..close();
 
@@ -1228,7 +1402,7 @@ class CatPainter extends CustomPainter {
     canvas.drawCircle(const Offset(50, 39), 28, body);
     canvas.drawOval(const Rect.fromLTWH(34, 43, 32, 17), light);
 
-    final blink = phase > .92 || action == CatAction.sleep;
+    final blink = phase > .92 || action == CatAction.sleep || action == CatAction.pet;
 
     final eye = Paint()
       ..color = const Color(0xff342d2a)
@@ -1831,10 +2005,12 @@ class AquariumPainter extends CustomPainter {
 class AquariumClosePainter extends CustomPainter {
   final Offset? foodAt;
   final double phase;
+  final double foodProgress;
 
   AquariumClosePainter({
     required this.foodAt,
     required this.phase,
+    required this.foodProgress,
   });
 
   @override
@@ -1877,11 +2053,28 @@ class AquariumClosePainter extends CustomPainter {
           const Color(0xfff3e7ad),
         ][i % 3];
 
-      final xx = x + math.sin(phase * math.pi * 2 + i) * 18;
+      final swim = x + math.sin(phase * math.pi * 2 + i) * 18;
+      var xx = swim;
+      var yy = y;
+      if (foodAt != null) {
+        final targetX = foodAt!.dx * s.width + ((i % 3) - 1) * 24.0;
+        final targetY = foodAt!.dy * s.height + ((i % 3) - 1) * 13.0;
+        final attraction = foodProgress * (i.isEven ? .92 : .78);
+        xx = swim + (targetX - swim) * attraction;
+        yy = y + (targetY - y) * attraction;
+      }
+
+      final facingLeft =
+          foodAt != null && foodAt!.dx * s.width < swim;
+      c.save();
+      if (facingLeft) {
+        c.translate(xx * 2, 0);
+        c.scale(-1, 1);
+      }
 
       c.drawOval(
         Rect.fromCenter(
-          center: Offset(xx, y),
+          center: Offset(xx, yy),
           width: 65,
           height: 37,
         ),
@@ -1889,18 +2082,36 @@ class AquariumClosePainter extends CustomPainter {
       );
 
       final tail = Path()
-        ..moveTo(xx - 28, y)
-        ..lineTo(xx - 48, y - 18)
-        ..lineTo(xx - 48, y + 18)
+        ..moveTo(xx - 28, yy)
+        ..lineTo(xx - 48, yy - 18)
+        ..lineTo(xx - 48, yy + 18)
         ..close();
 
       c.drawPath(tail, fish);
 
       c.drawCircle(
-        Offset(xx + 20, y - 5),
+        Offset(xx + 20, yy - 5),
         3,
         Paint()..color = ink,
       );
+
+      if (foodAt != null && foodProgress > .72) {
+        c.drawArc(
+          Rect.fromCenter(
+            center: Offset(xx + 29, yy + 3),
+            width: 8,
+            height: 6,
+          ),
+          0,
+          math.pi,
+          false,
+          Paint()
+            ..color = ink
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.4,
+        );
+      }
+      c.restore();
     }
 
     for (int i = 0; i < 12; i++) {
@@ -1941,7 +2152,7 @@ class AquariumClosePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant AquariumClosePainter old) =>
-      old.foodAt != foodAt || old.phase != phase;
+      old.foodAt != foodAt || old.phase != phase || old.foodProgress != foodProgress;
 }
 
 class BedPainter extends CustomPainter {
@@ -1974,92 +2185,6 @@ class BedPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant BedPainter old) => false;
-}
-
-class BallPainter extends CustomPainter {
-  @override
-  void paint(Canvas c, Size s) {
-    c.drawCircle(
-      Offset(s.width / 2, s.height / 2),
-      s.width * .42,
-      Paint()..color = const Color(0xffe8a7a0),
-    );
-
-    c.drawArc(
-      Rect.fromCircle(
-        center: Offset(s.width / 2, s.height / 2),
-        radius: s.width * .35,
-      ),
-      -.8,
-      1.8,
-      false,
-      Paint()
-        ..color = Colors.white.withValues(alpha: .8)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant BallPainter old) => false;
-}
-
-class SwingToy extends StatefulWidget {
-  final VoidCallback onTap;
-
-  const SwingToy({super.key, required this.onTap});
-
-  @override
-  State<SwingToy> createState() => _SwingToyState();
-}
-
-class _SwingToyState extends State<SwingToy>
-    with SingleTickerProviderStateMixin {
-  late AnimationController a;
-
-  @override
-  void initState() {
-    super.initState();
-
-    a = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 2),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    a.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => GestureDetector(
-    onTap: widget.onTap,
-    child: AnimatedBuilder(
-      animation: a,
-      builder: (context, _) => Transform.rotate(
-        angle: (a.value - .5) * .6,
-        child: Column(
-          children: [
-            Container(
-              width: 2,
-              height: 34,
-              color: const Color(0xff9e876d),
-            ),
-            Container(
-              width: 23,
-              height: 23,
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                color: Color(0xff86c5b0),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
 }
 
 class Butterfly extends StatefulWidget {
@@ -2108,35 +2233,52 @@ class _ButterflyState extends State<Butterfly>
   );
 }
 
+class FeatherPainter extends CustomPainter {
+  @override
+  void paint(Canvas c, Size s) {
+    final stem = Paint()
+      ..color = const Color(0xff8d6849)
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round;
+    c.drawLine(Offset(5, s.height - 5), Offset(s.width - 8, 8), stem);
+    final feather = Path()
+      ..moveTo(s.width - 8, 8)
+      ..cubicTo(s.width + 2, 15, s.width - 2, 30, 13, s.height - 8)
+      ..cubicTo(18, 24, 21, 12, s.width - 8, 8)
+      ..close();
+    c.drawPath(feather, Paint()..color = const Color(0xffe8a4a0));
+    c.drawLine(Offset(13, s.height - 8), Offset(s.width - 8, 8),
+        Paint()..color = Colors.white.withValues(alpha: .8)..strokeWidth = 1.5);
+  }
+
+  @override
+  bool shouldRepaint(covariant FeatherPainter old) => false;
+}
+
 class EarsPainter extends CustomPainter {
   @override
   void paint(Canvas c, Size s) {
-    final p = Paint()..color = const Color(0xff77716e);
-
-    final a = Path()
-      ..moveTo(10, 60)
-      ..lineTo(20, 8)
-      ..lineTo(48, 45)
-      ..close();
-
-    final b = Path()
-      ..moveTo(58, 45)
-      ..lineTo(87, 8)
-      ..lineTo(98, 60)
-      ..close();
-
-    c.drawPath(a, p);
-    c.drawPath(b, p);
-
-    c.drawPath(
-      a,
-      Paint()..color = const Color(0xffe8a4a0),
+    final fur = Paint()..color = const Color(0xff77716e);
+    final inner = Paint()..color = const Color(0xffd99b9a);
+    // Back of a cat's head with two ears; no detached squares.
+    c.drawOval(
+      Rect.fromLTWH(s.width * .18, s.height * .34, s.width * .64, s.height * .66),
+      fur,
     );
-
-    c.drawPath(
-      b,
-      Paint()..color = const Color(0xffe8a4a0),
-    );
+    final leftEar = Path()
+      ..moveTo(s.width * .20, s.height * .56)
+      ..lineTo(s.width * .24, s.height * .04)
+      ..lineTo(s.width * .48, s.height * .40)
+      ..close();
+    final rightEar = Path()
+      ..moveTo(s.width * .52, s.height * .40)
+      ..lineTo(s.width * .76, s.height * .04)
+      ..lineTo(s.width * .80, s.height * .56)
+      ..close();
+    c.drawPath(leftEar, fur);
+    c.drawPath(rightEar, fur);
+    c.drawPath(leftEar, inner);
+    c.drawPath(rightEar, inner);
   }
 
   @override
